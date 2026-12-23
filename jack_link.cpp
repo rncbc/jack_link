@@ -499,6 +499,7 @@ void jack_link::worker_stop (void)
 //
 
 #include <sys/param.h>
+#include <fcntl.h>
 
 
 static bool daemon_started = false;
@@ -525,9 +526,16 @@ void daemon_start (void)
 
 	for(int fd = 0; fd < NOFILE; ++fd)
 		::close(fd);
-	
-	::chdir("/tmp");
-	::umask(0);
+
+	// Re-open stdin/stdout/stderr as /dev/null, so that
+	// fds 0..2 are never reused by sockets or log files...
+	const int fd = ::open("/dev/null", O_RDWR);
+	if (fd != 0 || ::dup(0) != 1 || ::dup(0) != 2)
+		::exit(1);
+
+	if (::chdir("/tmp") != 0)
+		::exit(1);
+	::umask(022);
 
 	daemon_started = true;
 }
