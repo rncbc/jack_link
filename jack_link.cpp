@@ -118,7 +118,6 @@ void jack_link::playing ( bool playing )
 		m_link.commitAppSessionState(session_state);
 	} else {
 		std::lock_guard<std::mutex> lock(m_mutex);
-		m_playing_req = true;
 		m_playing = playing;
 		transport_reset();
 		m_cond.notify_one();
@@ -272,6 +271,7 @@ void jack_link::playing_callback ( const bool playing )
 
 void jack_link::initialize (void)
 {
+	m_running = true;
 	m_thread = new std::thread([this]{ worker_start(); });
 //	m_thread->detach();
 
@@ -403,9 +403,7 @@ void jack_link::worker_start (void)
 {
 	std::unique_lock<std::mutex> lock(m_mutex);
 
-	jack_link_log(m_name + ": started..."); 
-
-	m_running = true;
+	jack_link_log(m_name + ": started...");
 
 	while (m_running) {
 		worker_run();

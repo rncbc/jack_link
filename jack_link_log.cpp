@@ -84,7 +84,7 @@ void jack_link_log::start (	const std::string& name, const std::string& appname 
 		path += name;
 	}
 	if (path.empty() || !mkpath(path))
-		path += "/tmp";
+		path = "/tmp";
 	path.push_back('/');
 	path += appname;
 	path += ".log";
