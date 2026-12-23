@@ -102,7 +102,8 @@ void jack_link::tempo ( double tempo )
 		m_link.commitAppSessionState(session_state);
 	} else {
 		std::lock_guard<std::mutex> lock(m_mutex);
-		m_tempo_req = tempo;
+		m_tempo = tempo;
+		m_tempo_req = 0.0;
 		timebase_reset();
 		m_cond.notify_one();
 	}
@@ -182,7 +183,7 @@ void jack_link::timebase_callback (
 	jack_position_t *pos, int new_pos )
 {
 	if (m_tempo_req > 0.0 && m_mutex.try_lock()) {
-		m_tempo = m_tempo_req;
+		m_tempo = m_tempo_req.load();
 		m_tempo_req = 0.0;
 		m_mutex.unlock();
 	}
@@ -191,7 +192,7 @@ void jack_link::timebase_callback (
 		std::llround(1.0e6 * pos->frame / pos->frame_rate));
 
 	const double beats_per_minute = m_tempo;
-	const double beats_per_bar = std::max(m_quantum, 1.0);
+	const double beats_per_bar = std::max(m_quantum.load(), 1.0);
 
 	const double beats = beats_per_minute * frame_time.count() / 60.0e6;
 	const double bar = std::floor(beats / beats_per_bar);
@@ -333,38 +334,56 @@ void jack_link::terminate (void)
 
 	m_link.enable(false);
 
-	if (m_client) {
-		::jack_deactivate(m_client);
-		::jack_client_close(m_client);
+	// Disconnect from Link callbacks (Link serializes this with running
+	// callbacks): Link fires peers_callback(0) again when it is destroyed,
+	// which would otherwise reach this object after its members are gone.
+	m_link.setNumPeersCallback([](const std::size_t) {});
+	m_link.setTempoCallback([](const double) {});
+	m_link.setStartStopCallback([](const bool) {});
+
+	// Detach the client under the lock: any in-flight Link callback
+	// (which calls into JACK while holding it) has finished, and later
+	// ones see no client; then it is safe to close it.
+	jack_client_t *client = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		client = m_client;
 		m_client = nullptr;
+	}
+
+	if (client) {
+		::jack_deactivate(client);
+		::jack_client_close(client);
 	}
 }
 
 
 void jack_link::timebase_reset (void)
 {
-	if (m_client == nullptr)
+	jack_client_t *client = m_client;
+	if (client == nullptr)
 		return;
 
 	if (m_timebase > 0) {
-		::jack_release_timebase(m_client);
+		::jack_release_timebase(client);
 		m_timebase = 0;
 	}
 
 	::jack_set_timebase_callback(
-		m_client, 0, jack_link::timebase_callback, this);
+		client, 0, jack_link::timebase_callback, this);
 }
 
 
 void jack_link::transport_reset (void)
 {
-	if (m_client == nullptr)
+	jack_client_t *client = m_client;
+	if (client == nullptr)
 		return;
 
 	if (m_playing_req && m_playing && m_npeers > 0) {
 		jack_position_t pos;
 		const jack_transport_state_t state
-			= ::jack_transport_query(m_client, &pos);
+			= ::jack_transport_query(client, &pos);
 		if (state == JackTransportStopped) {
 			// Sync to current JACK transport frame-beat quantum...
 			auto session_state = m_link.captureAppSessionState();
@@ -377,9 +396,9 @@ void jack_link::transport_reset (void)
 
 	// Start/stop playing on JACK...
 	if (m_playing)
-		::jack_transport_start(m_client);
+		::jack_transport_start(client);
 	else
-		::jack_transport_stop(m_client);
+		::jack_transport_stop(client);
 }
 
 
@@ -392,7 +411,7 @@ double jack_link::position_beat ( jack_position_t *pos ) const
 		return beats - double(pos->beats_per_bar);
 	} else {
 		const double quantum
-			= std::max(m_quantum, 1.0);
+			= std::max(m_quantum.load(), 1.0);
 		const double beats
 			= m_tempo * pos->frame / (60.0 * pos->frame_rate);
 		return std::fmod(beats, quantum) - quantum;
@@ -417,7 +436,8 @@ void jack_link::worker_start (void)
 
 void jack_link::worker_run (void)
 {
-	if (m_client && m_npeers > 0) {
+	jack_client_t *client = m_client;
+	if (client && m_npeers > 0) {
 
 		int request = 0;
 
@@ -427,13 +447,16 @@ void jack_link::worker_run (void)
 
 		jack_position_t pos;
 		const jack_transport_state_t state
-			= ::jack_transport_query(m_client, &pos);
+			= ::jack_transport_query(client, &pos);
 
 		const bool playing
 			= (state == JackTransportRolling
 			|| state == JackTransportLooping);
 
-		if ((playing && !m_playing) || (!playing && m_playing)) {
+		// Ignore the transient JACK "Starting" state (slow-sync clients
+		// may hold it for a while): it is neither stopped nor playing yet.
+		if (state != JackTransportStarting
+			&& ((playing && !m_playing) || (!playing && m_playing))) {
 			if (m_playing_req) {
 				m_playing_req = false;
 			} else {

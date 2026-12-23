@@ -52,7 +52,9 @@
 
 #include <string>
 #include <chrono>
+#include <atomic>
 #include <mutex>
+#include <condition_variable>
 #include <thread>
 
 
@@ -126,16 +128,18 @@ protected:
 
 private:
 
+	// Members shared between the JACK (real-time), Link, worker
+	// and main threads are atomic.
 	std::string m_name;
 	ableton::Link m_link;
-	jack_client_t *m_client;
+	std::atomic<jack_client_t *> m_client;
 	double m_srate;
-	unsigned long m_timebase;
-	std::size_t m_npeers;
-	double m_tempo, m_tempo_req;
-	double m_quantum;
-	bool m_playing, m_playing_req;
-	bool m_running;
+	std::atomic<unsigned long> m_timebase;
+	std::atomic<std::size_t> m_npeers;
+	std::atomic<double> m_tempo, m_tempo_req;
+	std::atomic<double> m_quantum;
+	std::atomic<bool> m_playing, m_playing_req;
+	std::atomic<bool> m_running;
 	std::thread *m_thread;
 	std::mutex m_mutex;
 	std::condition_variable m_cond;
