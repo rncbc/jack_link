@@ -24,6 +24,7 @@
 #include <iostream>
 #include <fstream>
 #include <iomanip>
+#include <mutex>
 
 #include <sys/stat.h>
 
@@ -111,8 +112,10 @@ void jack_link_log::log ( const char *format, va_list& args )
 {
 	va_list args2; 
 	va_copy(args2, args); 
-	const int n = ::vsnprintf(nullptr, 0, format, args2) + 1; 
-	va_end(args2); 
+	const int n = ::vsnprintf(nullptr, 0, format, args2) + 1;
+	va_end(args2);
+	if (n <= 0)
+		return;
 	char *msg = new char [n];
 	::vsnprintf(msg, n, format, args);
 	log(std::string(msg));
@@ -122,10 +125,16 @@ void jack_link_log::log ( const char *format, va_list& args )
 
 void jack_link_log::log ( const std::string& msg )
 {
+	// Logging may come from several threads (main, worker, Link, JACK)...
+	static std::mutex mutex;
+	std::lock_guard<std::mutex> lock(mutex);
+
 	if (m_started && !m_name.empty() && !m_path.empty()) {
 		const time_t time = ::time(0);
+		struct tm tm;
+		::localtime_r(&time, &tm);
 		std::ofstream ofs(m_path, std::ios_base::app);
-		ofs << std::put_time(::localtime(&time), "%Y-%m-%d %H:%M:%S");
+		ofs << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
 		ofs << ' ' << m_name << ':' << ' ' << msg << std::endl;
 	} else {
 		std::cout << msg << std::endl;
