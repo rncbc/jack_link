@@ -663,10 +663,12 @@ int main ( int argc, char **argv )
 			::sleep(1);
 		jack_link_log("Daemon is terminating with signal %d (SIG%s).",
 			int(sig_term), ::sigabbrev_np(sig_term));
+		// Non-zero exit status if JACK was unavailable or went away...
+		const int rc = (app.active() ? 0 : 1);
 		app.terminate();
 		jack_link_log("Daemon terminated.");
 		logger.stop();
-		return 0;
+		return rc;
 	}
 
 	// Enter interactive loop (foreground)...
@@ -732,7 +734,8 @@ int main ( int argc, char **argv )
 	if (sig_term)
 		std::cerr << std::endl;
 
-	return 0;
+	// Non-zero exit status if JACK was unavailable or went away...
+	return (app.active() ? 0 : 1);
 }
 
 
