@@ -218,16 +218,10 @@ void jack_link::on_shutdown ( void *user_data )
 
 void jack_link::on_shutdown (void)
 {
-	jack_link_log("jack_link::on_shutdown()");
-
+	// Real-time context: just flag the client as gone and
+	// let main()/destructor do the actual clean-up...
 	m_client = nullptr;
 
-	terminate();
-
-	::fclose(stdin);
-	std::cerr << std::endl;
-
-//	std::terminate();
 	::raise(SIGTERM);
 }
 
