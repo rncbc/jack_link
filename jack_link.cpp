@@ -31,6 +31,12 @@
 #include <csignal>
 
 
+// Termination request (set from signal handler) and main thread id...
+//
+static volatile sig_atomic_t sig_term = 0;
+static pthread_t main_thread;
+
+
 jack_link::jack_link ( const std::string& name ) :
 	m_name(name), m_link(120.0), m_client(nullptr),
 	m_srate(44100.0), m_timebase(0), m_npeers(0),
@@ -222,7 +228,8 @@ void jack_link::on_shutdown (void)
 	// let main()/destructor do the actual clean-up...
 	m_client = nullptr;
 
-	::raise(SIGTERM);
+	// Wake up the main thread (interrupts blocking input)...
+	::pthread_kill(main_thread, SIGTERM);
 }
 
 
@@ -531,14 +538,9 @@ void daemon_start (void)
 
 void sig_handler ( int sig_no )
 {
-	if (daemon_started) {
-		jack_link_log("Daemon is terminating with signal %d (SIG%s).", sig_no, ::sigabbrev_np(sig_no));
-		daemon_started = false;
-	//	::exit(sig_no);
-	} else {
-		::fclose(stdin);
-		std::cerr << std::endl;
-	}
+	// Async-signal-safe: just flag the termination request;
+	// the main loops notice it (blocking input is interrupted)...
+	sig_term = sig_no;
 }
 
 
@@ -588,11 +590,16 @@ void usage (void)
 
 int main ( int argc, char **argv )
 {
-	::signal(SIGABRT, &sig_handler);
-	::signal(SIGHUP,  &sig_handler);
-	::signal(SIGINT,  &sig_handler);
-	::signal(SIGQUIT, &sig_handler);
-	::signal(SIGTERM, &sig_handler);
+	// No SA_RESTART: blocking input must return on signals.
+	struct sigaction sa;
+	sa.sa_handler = sig_handler;
+	::sigemptyset(&sa.sa_mask);
+	sa.sa_flags = 0;
+	::sigaction(SIGABRT, &sa, nullptr);
+	::sigaction(SIGHUP,  &sa, nullptr);
+	::sigaction(SIGINT,  &sa, nullptr);
+	::sigaction(SIGQUIT, &sa, nullptr);
+	::sigaction(SIGTERM, &sa, nullptr);
 
 	std::string name = JACK_LINK_NAME;
 	bool quiet = false;
@@ -637,13 +644,17 @@ int main ( int argc, char **argv )
 	if (!quiet)
 		version();
 
+	main_thread = ::pthread_self();
+
 	jack_link app(name);
 
 	// Enter daemon loop (background)...
 	//
 	if (daemon) {
-		while (daemon_started)
+		while (!sig_term)
 			::sleep(1);
+		jack_link_log("Daemon is terminating with signal %d (SIG%s).",
+			int(sig_term), ::sigabbrev_np(sig_term));
 		app.terminate();
 		jack_link_log("Daemon terminated.");
 		logger.stop();
@@ -654,7 +665,7 @@ int main ( int argc, char **argv )
 	//
 	std::string line, arg;
 
-	while (!std::cin.eof() && app.active()) {
+	while (!std::cin.eof() && app.active() && !sig_term) {
 		if (!quiet)
 			std::cout << app.name() << "> ";
 		std::getline(std::cin, line);
@@ -709,6 +720,9 @@ int main ( int argc, char **argv )
 		if (!line.empty())
 			std::cout << "?Invalid command." << std::endl;
 	}
+
+	if (sig_term)
+		std::cerr << std::endl;
 
 	return 0;
 }
